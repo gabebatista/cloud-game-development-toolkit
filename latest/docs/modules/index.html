@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../media/logos/favicon.ico">
-      <meta name="generator" content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.7.6">
+      <meta name="generator" content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.8.2">
     
     
       
@@ -29,10 +29,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.484c7ddc.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
       
       
   
@@ -3017,6 +3017,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -3086,6 +3090,62 @@
     
   
     Simple Build Pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../samples/unreal-horde-build-pipeline/index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Unreal Horde Build Pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../samples/unity-build-pipeline/index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Unity Build Pipeline
   
 
     
@@ -3321,8 +3381,8 @@ A module should *not* define its own provider configuration. Required provider v
 <div class="highlight"><pre><span></span><code><span class="nb">terraform</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nb">required_providers</span><span class="w"> </span><span class="p">{</span>
 <span class="w">        </span><span class="nb">aws</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span>
-<span class="w">            </span><span class="na">source</span><span class="w">  </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;hashicorp/aws&quot;</span>
-<span class="w">            </span><span class="na">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;&gt;= 5.30.0&quot;</span>
+<span class="w">            </span><span class="na">source</span><span class="w">  </span><span class="o">=</span><span class="w"> </span><span class="s2">"hashicorp/aws"</span>
+<span class="w">            </span><span class="na">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"&gt;= 5.30.0"</span>
 <span class="w">        </span><span class="p">}</span>
 <span class="c1">        #...additional required providers</span>
 <span class="w">    </span><span class="p">}</span>
@@ -3351,7 +3411,7 @@ Ensure that tags have default values, but can be overwritten by users. For tags 
 <div class="highlight"><pre><span></span><code><span class="nb">locals</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="na">tags</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nf">merge</span><span class="p">(</span>
 <span class="w">      </span><span class="p">{</span>
-<span class="w">        </span><span class="s2">&quot;environment&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nv">var.environment</span>
+<span class="w">        </span><span class="s2">"environment"</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nv">var.environment</span>
 <span class="w">      </span><span class="p">},</span>
 <span class="w">      </span><span class="nv">var.tags</span><span class="p">,</span>
 <span class="w">    </span><span class="p">)</span>
@@ -3360,7 +3420,7 @@ Ensure that tags have default values, but can be overwritten by users. For tags 
 ### main.tf
 
 <div class="highlight"><pre><span></span><code><span class="w">  </span><span class="na">tags</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nf">merge</span><span class="p">(</span><span class="nv">local.tags</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="na">Name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;${local.name_prefix}-${var.p4_server_type}-${local.p4_server_az}&quot;</span>
+<span class="w">    </span><span class="na">Name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"${local.name_prefix}-${var.p4_server_type}-${local.p4_server_az}"</span>
 <span class="w">  </span><span class="p">})</span>
 </code></pre></div>
 The tags themselves should at the minimum include:
@@ -3372,15 +3432,15 @@ The tags themselves should at the minimum include:
 - `ModuleSource` - The location where the module is hosted
 
 For example:
-<div class="highlight"><pre><span></span><code><span class="kr">variable</span><span class="w"> </span><span class="nv">&quot;tags&quot;</span><span class="w"> </span><span class="p">{</span>
+<div class="highlight"><pre><span></span><code><span class="kr">variable</span><span class="w"> </span><span class="nv">"tags"</span><span class="w"> </span><span class="p">{</span>
 <span class="w">  </span><span class="na">type</span><span class="w">        </span><span class="o">=</span><span class="w"> </span><span class="nf">map</span><span class="p">(</span><span class="err">any</span><span class="p">)</span>
-<span class="w">  </span><span class="na">description</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;Tags to apply to resources.&quot;</span>
+<span class="w">  </span><span class="na">description</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"Tags to apply to resources."</span>
 <span class="w">  </span><span class="nb">default</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="s2">&quot;IaC&quot;</span><span class="w">            </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;Terraform&quot;</span>
-<span class="w">    </span><span class="s2">&quot;ModuleBy&quot;</span><span class="w">       </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;CGD-Toolkit&quot;</span>
-<span class="w">    </span><span class="s2">&quot;ParentModuleName&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;terraform-aws-perforce&quot;</span>
-<span class="w">    </span><span class="s2">&quot;ModuleName&quot;</span><span class="w">     </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;p4-server&quot;</span>
-<span class="w">    </span><span class="s2">&quot;ModuleSource&quot;</span><span class="w">   </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;https://github.com/aws-games/cloud-game-development-toolkit/tree/main/modules/perforce&quot;</span>
+<span class="w">    </span><span class="s2">"IaC"</span><span class="w">            </span><span class="o">=</span><span class="w"> </span><span class="s2">"Terraform"</span>
+<span class="w">    </span><span class="s2">"ModuleBy"</span><span class="w">       </span><span class="o">=</span><span class="w"> </span><span class="s2">"CGD-Toolkit"</span>
+<span class="w">    </span><span class="s2">"ParentModuleName"</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"terraform-aws-perforce"</span>
+<span class="w">    </span><span class="s2">"ModuleName"</span><span class="w">     </span><span class="o">=</span><span class="w"> </span><span class="s2">"p4-server"</span>
+<span class="w">    </span><span class="s2">"ModuleSource"</span><span class="w">   </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://github.com/aws-games/cloud-game-development-toolkit/tree/main/modules/perforce"</span>
 <span class="w">  </span><span class="p">}</span>
 </code></pre></div>
 
@@ -3518,10 +3578,10 @@ If your module relies on a custom Amazon Machine Image (AMI) or container we ask
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["content.code.annotate", "content.code.copy", "content.tabs.link", "search.suggest", "search.highlight", "search.share", "navigation.sections", "navigation.indexes", "navigation.tracking", "navigation.tabs", "navigation.tabs.sticky", "navigation.top", "navigation.collapse", "navigation.instant", "navigation.footer", "toc.follow", "toc.sticky", {"emoji_index": "twemoji"}], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["content.code.annotate", "content.code.copy", "content.tabs.link", "search.suggest", "search.highlight", "search.share", "navigation.sections", "navigation.indexes", "navigation.tracking", "navigation.tabs", "navigation.tabs.sticky", "navigation.top", "navigation.collapse", "navigation.instant", "navigation.footer", "toc.follow", "toc.sticky", {"emoji_index": "twemoji"}], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
      
-      <script src="../../assets/javascripts/bundle.79ae519e.min.js"></script>
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
         <script src="../../js/open_in_new_tab.js"></script>
       

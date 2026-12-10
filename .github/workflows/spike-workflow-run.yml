@@ -1,0 +1,94 @@
+name: spike-workflow-run
+on:
+  workflow_run:
+    workflows: ["Dependency Review"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR number for the (b) merge probe
+        required: false
+      variant:
+        description: direct | auto
+        required: false
+        default: direct
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  probe-env:
+    if: github.event_name == 'workflow_run'
+    runs-on: ubuntu-latest
+    environment: automerge
+    steps:
+      - name: Context (no secrets)
+        run: |
+          echo "wr_actor=$WR_ACTOR wr_event=$WR_EVENT conclusion=$CONCLUSION branch=$HEAD_BRANCH"
+          echo "triggering_actor=$TRIGGERING_ACTOR"
+          echo "wr_pull_requests=$WR_PRS"
+        env:
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          WR_ACTOR: ${{ github.event.workflow_run.actor.login }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_PRS: ${{ toJSON(github.event.workflow_run.pull_requests.*.number) }}
+      - name: Mint App token
+        id: app
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          repositories: ${{ github.event.repository.name }}
+      - name: Report (token masked, never printed)
+        env:
+          MINT_OUTCOME: ${{ steps.app.outcome }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          echo "mint_outcome=$MINT_OUTCOME app_slug=$APP_SLUG"
+          if [ "$MINT_OUTCOME" = success ]; then
+            echo "requested_permissions=contents:write,pull_requests:write"
+            pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[0].number')
+            author=$(gh api "repos/$REPO/pulls/$pr" --jq '.user.login')
+            echo "pr=$pr author=$author"
+          fi
+
+  merge-probe:
+    # (b): manual only. Run while the required check is pending/failing on a human PR.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: automerge
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          repositories: ${{ github.event.repository.name }}
+      - name: Attempt merge (token masked)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr_number }}
+          VARIANT: ${{ inputs.variant }}
+        run: |
+          sha=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          echo "head=$sha"
+          set +e
+          if [ "$VARIANT" = direct ]; then
+            echo "cmd: gh pr merge $PR --squash --match-head-commit $sha"
+            gh pr merge "$PR" --repo "$REPO" --squash --match-head-commit "$sha"
+          else
+            echo "cmd: gh pr merge $PR --squash --auto --match-head-commit $sha"
+            gh pr merge "$PR" --repo "$REPO" --squash --auto --match-head-commit "$sha"
+          fi
+          echo "exit=$?"
+          gh pr view "$PR" --repo "$REPO" --json state,mergedAt,mergeCommit,mergeStateStatus,autoMergeRequest

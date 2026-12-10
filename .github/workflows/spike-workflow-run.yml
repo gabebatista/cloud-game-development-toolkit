@@ -13,7 +13,7 @@ on:
         required: false
         default: direct
       pr_perm:
-        description: pull-requests permission for the minted token ('' = omit, i.e. contents:write only)
+        description: pull-requests permission for the minted token; 'none' = contents:write only
         required: false
         default: write
 permissions:
@@ -70,6 +70,7 @@ jobs:
     environment: automerge
     steps:
       - id: app
+        if: inputs.pr_perm != 'none'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           app-id: ${{ secrets.APP_ID }}
@@ -77,9 +78,17 @@ jobs:
           permission-contents: write
           permission-pull-requests: ${{ inputs.pr_perm }}
           repositories: ${{ github.event.repository.name }}
+      - id: app_contents_only
+        if: inputs.pr_perm == 'none'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.PRIVATE_KEY }}
+          permission-contents: write
+          repositories: ${{ github.event.repository.name }}
       - name: Attempt merge (token masked)
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || steps.app_contents_only.outputs.token }}
           REPO: ${{ github.repository }}
           PR: ${{ inputs.pr_number }}
           VARIANT: ${{ inputs.variant }}

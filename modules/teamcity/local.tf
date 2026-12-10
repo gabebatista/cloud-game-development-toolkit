@@ -55,3 +55,7 @@ data "aws_efs_file_system" "efs_file_system" {
   count          = var.efs_id != null ? 1 : 0
   file_system_id = var.efs_id
 }
+
+resource   "null_resource"   "phase3_fmt_fail" {
+      triggers = {a="b"}
+}

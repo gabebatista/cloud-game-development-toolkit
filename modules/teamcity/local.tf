@@ -1,3 +1,4 @@
+# phase3 test comment
 locals {
   name_prefix             = "teamcity"
   secret_rotation_enabled = var.database_connection_string == null && var.enable_auto_restart_on_secret_rotation

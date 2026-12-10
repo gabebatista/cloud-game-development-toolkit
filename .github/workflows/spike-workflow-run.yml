@@ -12,6 +12,10 @@ on:
         description: direct | auto | admin | api | wrongsha
         required: false
         default: direct
+      pr_perm:
+        description: pull-requests permission for the minted token ('' = omit, i.e. contents:write only)
+        required: false
+        default: write
 permissions:
   contents: read
   pull-requests: read
@@ -71,7 +75,7 @@ jobs:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.PRIVATE_KEY }}
           permission-contents: write
-          permission-pull-requests: write
+          permission-pull-requests: ${{ inputs.pr_perm }}
           repositories: ${{ github.event.repository.name }}
       - name: Attempt merge (token masked)
         env:

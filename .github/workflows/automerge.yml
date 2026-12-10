@@ -6,6 +6,9 @@ name: Automerge
 # - Kill switch: repo/environment variable AUTOMERGE_ENABLED must be exactly 'true'.
 # - Mode: variable DRY_RUN. Only the exact value 'false' enables a real merge.
 #   Anything else (unset, 'true', typo) is a dry run: no App token, no merge.
+# - Two jobs: `gate` (no environment) checks the PR author; only Dependabot PRs
+#   reach `automerge`, which enters the `automerge` environment.
+# - PRs that change automerge.yml, ci.yml or spike-workflow-run.yml are held.
 # - Decision (MERGE or HOLD, plus every guard's result) goes to the job summary.
 # - Untrusted values (branch names, commit messages, PR body) reach the shell
 #   only through files or `env:`, never through inline `${{ }}` in `run:`.
@@ -25,9 +28,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Job 1: no environment, read-only. Runs for every pull_request completion, so
+  # it must not touch the `automerge` environment (and its secrets). It decides
+  # from the PR author only; environment variables are not readable here.
+  gate:
+    name: gate (author check)
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      dependabot: ${{ steps.author.outputs.dependabot }}
+    steps:
+      - name: Check PR author
+        id: author
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WR_PRS: ${{ toJSON(github.event.workflow_run.pull_requests.*.number) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Fail closed: any error fails this job, which skips the environment job.
+          dependabot=false
+          reason=""
+          pr_count=$(printf '%s' "$WR_PRS" | jq 'length')
+          pr="none"
+          if [ "$pr_count" != "1" ]; then
+            reason="event has $pr_count pull requests (need exactly 1)"
+          else
+            pr=$(printf '%s' "$WR_PRS" | jq -r '.[0]')
+            [[ $pr =~ ^[0-9]+$ ]] || { echo "PR number is not numeric" >&2; exit 1; }
+            author=$(gh api "repos/$REPO/pulls/$pr" --jq '.user.login')
+            if [ "$author" = "dependabot[bot]" ]; then
+              dependabot=true
+            else
+              reason="PR author is $(printf '%s' "$author" | tr -cd 'A-Za-z0-9._[]-' | cut -c1-60), not dependabot[bot]"
+            fi
+          fi
+          echo "dependabot=$dependabot" >> "$GITHUB_OUTPUT"
+          if [ "$dependabot" = "true" ]; then
+            echo "PR #$pr is authored by dependabot[bot]; continuing to the automerge job" >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### Automerge decision: HOLD"
+              echo
+              echo "- PR: #$pr"
+              echo "- Reason: $reason"
+              echo "- The \`automerge\` environment was not entered and no secrets were read."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "DECISION: HOLD ($reason) environment not entered"
+          fi
+
+  # Job 2: enters the environment (secrets, variables) only for Dependabot PRs.
   automerge:
     name: automerge
-    if: github.event.workflow_run.event == 'pull_request'
+    needs: gate
+    if: github.event.workflow_run.event == 'pull_request' && needs.gate.outputs.dependabot == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: automerge
@@ -56,9 +115,10 @@ jobs:
             "3 commits authored+verified"
             "4 update metadata"
             "5 tier table"
-            "6 changed files allowlist"
-            "7 required checks on head sha"
-            "8 maintainer changes"
+            "6 workflow-file denylist"
+            "7 changed files allowlist"
+            "8 required checks on head sha"
+            "9 maintainer changes"
           )
           ROWS=()
           PR="unknown"
@@ -76,7 +136,7 @@ jobs:
 
           finish() { # <MERGE|HOLD> <reason> <last-evaluated-guard>
             local i
-            for ((i = $3 + 1; i <= 8; i++)); do
+            for ((i = $3 + 1; i <= 9; i++)); do
               ROWS+=("| ${GUARD_NAMES[$i]} | not evaluated | earlier guard failed |")
             done
             {
@@ -210,7 +270,7 @@ jobs:
           n_deps=$(printf '%s\n' "$deps_tsv" | wc -l)
           record 4 PASS "ecosystem=$eco, $n_deps updated dependenc(ies) parsed from commit message"
 
-          # ---- Guard 6 inputs: changed files (needed to resolve pip versions too) ----
+          # ---- Guard 5-7 inputs: changed files (needed to resolve pip versions too) ----
           files_json=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
             --jq '.[] | {filename: .filename, previous: (.previous_filename // ""), patch: (.patch // "")}' | jq -s '.')
           n_files=$(jq 'length' <<<"$files_json")
@@ -280,20 +340,28 @@ jobs:
           fi
           record 5 PASS "eco=$eco, all updates qualify:$tier_detail"
 
-          # ---- Guard 6: changed files inside the per-ecosystem allowlist ----
+          # ---- Guard 6: workflow-file denylist (ahead of the allowlist) ----
+          # A bump of an action used by these workflows (for example the one that
+          # handles the App key) changes code that runs with merge power. Human review.
+          [ "$n_files" = "$expected_files" ] && [ "$n_files" -gt 0 ] \
+            || hold 6 "listed $n_files files but PR reports $expected_files"
+          deny='^\.github/workflows/(automerge|ci|spike-workflow-run)\.yml$'
+          denied=$(jq -r '.[] | .filename, (select(.previous != "") | .previous)' <<<"$files_json" | grep -E -- "$deny" || true)
+          [ -z "$denied" ] || hold 6 "PR changes a protected workflow file ($(printf '%s' "$denied" | head -n 3 | tr '\n' ' ')): the merge workflow and CI gate need human review"
+          record 6 PASS "no protected workflow file (automerge.yml, ci.yml, spike-workflow-run.yml) changed"
+
+          # ---- Guard 7: changed files inside the per-ecosystem allowlist ----
           case "$eco" in
             github_actions) allow='^\.github/workflows/' ;;
             pip) allow='^docs/requirements[^/]*\.txt$' ;;
             docker) allow='^docs/Dockerfile$' ;;
             terraform) allow='(^|/)versions\.tf$|(^|/)\.terraform\.lock\.hcl$' ;;
           esac
-          [ "$n_files" = "$expected_files" ] && [ "$n_files" -gt 0 ] \
-            || hold 6 "listed $n_files files but PR reports $expected_files"
           offenders=$(jq -r '.[] | .filename, (select(.previous != "") | .previous)' <<<"$files_json" | grep -Ev -- "$allow" || true)
-          [ -z "$offenders" ] || hold 6 "files outside the $eco allowlist: $(printf '%s' "$offenders" | head -n 3 | tr '\n' ' ')"
-          record 6 PASS "$n_files file(s), all inside the $eco allowlist"
+          [ -z "$offenders" ] || hold 7 "files outside the $eco allowlist: $(printf '%s' "$offenders" | head -n 3 | tr '\n' ' ')"
+          record 7 PASS "$n_files file(s), all inside the $eco allowlist"
 
-          # ---- Guard 7: required checks green on the head sha ----
+          # ---- Guard 8: required checks green on the head sha ----
           checks=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
             --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.app.slug // "")] | @tsv')
           not_ready=""; failed=""; passed=""
@@ -305,17 +373,17 @@ jobs:
             elif [ "$c_concl" != "success" ]; then failed="$failed $need($c_concl)"
             else passed="$passed $need"; fi
           done
-          [ -z "$failed" ] || hold 7 "failed:$failed"
-          [ -z "$not_ready" ] || hold 7 "not ready:$not_ready (a later workflow_run completion re-evaluates)"
-          record 7 PASS "success on head sha:$passed"
+          [ -z "$failed" ] || hold 8 "failed:$failed"
+          [ -z "$not_ready" ] || hold 8 "not ready:$not_ready (a later workflow_run completion re-evaluates)"
+          record 8 PASS "success on head sha:$passed"
 
-          # ---- Guard 8: maintainer changes (best effort: Dependabot PR body) ----
+          # ---- Guard 9: maintainer changes (best effort: Dependabot PR body) ----
           if jq -r '.body // ""' <<<"$pr_json" | grep -q "Maintainer changes"; then
-            hold 8 "PR body mentions Maintainer changes"
+            hold 9 "PR body mentions Maintainer changes"
           fi
-          record 8 PASS "no Maintainer changes notice in PR body"
+          record 9 PASS "no Maintainer changes notice in PR body"
 
-          finish MERGE "all guards passed" 8
+          finish MERGE "all guards passed" 9
 
       - name: Mint App token (real-merge path only)
         id: app

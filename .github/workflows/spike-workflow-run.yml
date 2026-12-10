@@ -9,7 +9,7 @@ on:
         description: PR number for the (b) merge probe
         required: false
       variant:
-        description: direct | auto
+        description: direct | auto | admin | api | wrongsha
         required: false
         default: direct
 permissions:
@@ -86,6 +86,15 @@ jobs:
           if [ "$VARIANT" = direct ]; then
             echo "cmd: gh pr merge $PR --squash --match-head-commit $sha"
             gh pr merge "$PR" --repo "$REPO" --squash --match-head-commit "$sha"
+          elif [ "$VARIANT" = admin ]; then
+            echo "cmd: gh pr merge $PR --squash --admin --match-head-commit $sha"
+            gh pr merge "$PR" --repo "$REPO" --squash --admin --match-head-commit "$sha"
+          elif [ "$VARIANT" = api ]; then
+            echo "cmd: PUT pulls/$PR/merge merge_method=squash sha=$sha"
+            gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f merge_method=squash -f sha="$sha"
+          elif [ "$VARIANT" = wrongsha ]; then
+            echo "cmd: PUT pulls/$PR/merge merge_method=squash sha=0000000000000000000000000000000000000000"
+            gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f merge_method=squash -f sha=0000000000000000000000000000000000000000
           else
             echo "cmd: gh pr merge $PR --squash --auto --match-head-commit $sha"
             gh pr merge "$PR" --repo "$REPO" --squash --auto --match-head-commit "$sha"

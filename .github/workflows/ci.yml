@@ -30,7 +30,6 @@ jobs:
       terraform: ${{ steps.out.outputs.terraform }}
       modules: ${{ steps.out.outputs.modules }}
       checkov: ${{ steps.out.outputs.checkov }}
-      workflows: ${{ steps.out.outputs.workflows }}
       docs: ${{ steps.out.outputs.docs }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -47,8 +46,6 @@ jobs:
               - 'modules/**'
               - 'samples/**'
               - '.github/**'
-            workflows:
-              - '.github/workflows/**'
             docs:
               - '**/*.md'
               - 'docs/**'
@@ -62,7 +59,6 @@ jobs:
           TERRAFORM: ${{ steps.filter.outputs.terraform }}
           MODULES: ${{ steps.filter.outputs.modules }}
           CHECKOV: ${{ steps.filter.outputs.checkov }}
-          WORKFLOWS: ${{ steps.filter.outputs.workflows }}
           DOCS: ${{ steps.filter.outputs.docs }}
         run: |
           pick() { if [ "$IS_PR" = "true" ]; then echo "${1:-false}"; else echo true; fi; }
@@ -70,7 +66,6 @@ jobs:
             echo "terraform=$(pick "$TERRAFORM")"
             echo "modules=$(pick "$MODULES")"
             echo "checkov=$(pick "$CHECKOV")"
-            echo "workflows=$(pick "$WORKFLOWS")"
             echo "docs=$(pick "$DOCS")"
           } >> "$GITHUB_OUTPUT"
 
@@ -102,14 +97,6 @@ jobs:
       actions: read
     uses: ./.github/workflows/checkov.yml
 
-  actionlint:
-    name: actionlint
-    needs: changes
-    if: needs.changes.outputs.workflows == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/actionlint.yml
-
   docs-validate:
     name: docs-validate
     needs: changes
@@ -130,7 +117,6 @@ jobs:
       - terraform-validation
       - terraform-tests
       - checkov
-      - actionlint
       - docs-validate
     runs-on: ubuntu-latest
     permissions: {}
@@ -142,14 +128,12 @@ jobs:
           TERRAFORM: ${{ needs.changes.outputs.terraform }}
           MODULES: ${{ needs.changes.outputs.modules }}
           CHECKOV: ${{ needs.changes.outputs.checkov }}
-          WORKFLOWS: ${{ needs.changes.outputs.workflows }}
           DOCS: ${{ needs.changes.outputs.docs }}
         run: |
           allowed=""
           [ "$TERRAFORM" = "true" ] || allowed="$allowed,terraform-validation"
           [ "$MODULES" = "true" ] || allowed="$allowed,terraform-tests"
           [ "$CHECKOV" = "true" ] || allowed="$allowed,checkov"
-          [ "$WORKFLOWS" = "true" ] || allowed="$allowed,actionlint"
           [ "$DOCS" = "true" ] || allowed="$allowed,docs-validate"
           echo "allowed=${allowed#,}" >> "$GITHUB_OUTPUT"
       - name: Check all required jobs

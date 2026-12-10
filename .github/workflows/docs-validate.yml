@@ -1,13 +1,7 @@
 name: Validate Documentation
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "**/*.md"
-      - "docs/**"
-      - ".config/.markdownlint-cli2.jsonc"
-      - ".config/lychee.toml"
+  # pull_request is handled by ci.yml, which calls this workflow.
   push:
     branches: [main]
     # No path filter - run on every push to catch all issues

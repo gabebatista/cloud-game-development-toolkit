@@ -1,0 +1,159 @@
+name: CI
+
+# Single entry point for pull request checks. Path filtering happens in the
+# `changes` job; each check workflow is called through workflow_call.
+# `ci-gate` is the one required status check for these workflows.
+#
+# IMPORTANT: when you add a job that calls another workflow, add it to
+# `ci-gate.needs` AND to the "Compute allowed skips" step, or it is not gated.
+# dependency-review.yml stays a separate workflow (its own required check).
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      terraform: ${{ steps.out.outputs.terraform }}
+      modules: ${{ steps.out.outputs.modules }}
+      checkov: ${{ steps.out.outputs.checkov }}
+      workflows: ${{ steps.out.outputs.workflows }}
+      docs: ${{ steps.out.outputs.docs }}
+    steps:
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          filters: |
+            terraform:
+              - 'modules/**'
+              - 'samples/**'
+            modules:
+              - 'modules/**'
+            checkov:
+              - 'modules/**'
+              - 'samples/**'
+              - '.github/**'
+            workflows:
+              - '.github/workflows/**'
+            docs:
+              - '**/*.md'
+              - 'docs/**'
+              - '.config/.markdownlint-cli2.jsonc'
+              - '.config/lychee.toml'
+      # Manual runs (workflow_dispatch) run every check.
+      - name: Collect outputs
+        id: out
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          TERRAFORM: ${{ steps.filter.outputs.terraform }}
+          MODULES: ${{ steps.filter.outputs.modules }}
+          CHECKOV: ${{ steps.filter.outputs.checkov }}
+          WORKFLOWS: ${{ steps.filter.outputs.workflows }}
+          DOCS: ${{ steps.filter.outputs.docs }}
+        run: |
+          pick() { if [ "$IS_PR" = "true" ]; then echo "${1:-false}"; else echo true; fi; }
+          {
+            echo "terraform=$(pick "$TERRAFORM")"
+            echo "modules=$(pick "$MODULES")"
+            echo "checkov=$(pick "$CHECKOV")"
+            echo "workflows=$(pick "$WORKFLOWS")"
+            echo "docs=$(pick "$DOCS")"
+          } >> "$GITHUB_OUTPUT"
+
+  terraform-validation:
+    name: terraform-validation
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/terraform-validation.yml
+
+  terraform-tests:
+    name: terraform-tests
+    needs: changes
+    if: needs.changes.outputs.modules == 'true'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/terraform-tests.yml
+
+  checkov:
+    name: checkov
+    needs: changes
+    if: needs.changes.outputs.checkov == 'true'
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: ./.github/workflows/checkov.yml
+
+  actionlint:
+    name: actionlint
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/actionlint.yml
+
+  docs-validate:
+    name: docs-validate
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/docs-validate.yml
+
+  # Always runs, even when a needed job failed or was skipped. Required check.
+  # New checks must be added to `needs` (and to the allowed-skips step below).
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs:
+      - changes
+      - terraform-validation
+      - terraform-tests
+      - checkov
+      - actionlint
+      - docs-validate
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # A job may only be skipped when its change filter did not match.
+      - name: Compute allowed skips
+        id: skips
+        env:
+          TERRAFORM: ${{ needs.changes.outputs.terraform }}
+          MODULES: ${{ needs.changes.outputs.modules }}
+          CHECKOV: ${{ needs.changes.outputs.checkov }}
+          WORKFLOWS: ${{ needs.changes.outputs.workflows }}
+          DOCS: ${{ needs.changes.outputs.docs }}
+        run: |
+          allowed=""
+          [ "$TERRAFORM" = "true" ] || allowed="$allowed,terraform-validation"
+          [ "$MODULES" = "true" ] || allowed="$allowed,terraform-tests"
+          [ "$CHECKOV" = "true" ] || allowed="$allowed,checkov"
+          [ "$WORKFLOWS" = "true" ] || allowed="$allowed,actionlint"
+          [ "$DOCS" = "true" ] || allowed="$allowed,docs-validate"
+          echo "allowed=${allowed#,}" >> "$GITHUB_OUTPUT"
+      - name: Check all required jobs
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          allowed-skips: ${{ steps.skips.outputs.allowed }}
+          jobs: ${{ toJSON(needs) }}

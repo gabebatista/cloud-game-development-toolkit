@@ -1,12 +1,10 @@
 name: Terraform Validation
 on:
-  pull_request:
-    paths:
-      - "modules/**"
-      - "samples/**"
+  # pull_request is handled by ci.yml, which calls this workflow.
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

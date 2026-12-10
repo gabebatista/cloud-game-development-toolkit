@@ -1,0 +1,341 @@
+name: Automerge
+
+# Merges low-risk Dependabot PRs after re-verifying every guard.
+#
+# - Runs from the default branch via `workflow_run`; it NEVER checks out PR code.
+# - Kill switch: repo/environment variable AUTOMERGE_ENABLED must be exactly 'true'.
+# - Mode: variable DRY_RUN. Only the exact value 'false' enables a real merge.
+#   Anything else (unset, 'true', typo) is a dry run: no App token, no merge.
+# - Decision (MERGE or HOLD, plus every guard's result) goes to the job summary.
+# - Untrusted values (branch names, commit messages, PR body) reach the shell
+#   only through files or `env:`, never through inline `${{ }}` in `run:`.
+# - fetch-metadata is NOT used: it reads the `pull_request` event payload, which
+#   a `workflow_run` event does not have. We parse the Dependabot commit message
+#   instead (see "Evaluate guards"). Decision recorded in the Phase 4 build log.
+
+on:
+  workflow_run:
+    workflows: ["CI", "Dependency Review"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: automerge-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  automerge:
+    name: automerge
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: automerge
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Evaluate guards
+        id: eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WR_PRS: ${{ toJSON(github.event.workflow_run.pull_requests.*.number) }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          AUTOMERGE_ENABLED: ${{ vars.AUTOMERGE_ENABLED }}
+          DRY_RUN_VAR: ${{ vars.DRY_RUN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          GUARD_NAMES=(
+            ""
+            "1 kill switch"
+            "2 PR author"
+            "3 commits authored+verified"
+            "4 update metadata"
+            "5 tier table"
+            "6 changed files allowlist"
+            "7 required checks on head sha"
+            "8 maintainer changes"
+          )
+          ROWS=()
+          PR="unknown"
+          HEAD_SHA=""
+          if [ "$DRY_RUN_VAR" = "false" ]; then MODE="REAL"; else MODE="DRY-RUN"; fi
+
+          # Keep only plain characters so untrusted text cannot inject markdown,
+          # HTML or workflow commands into the summary or log.
+          clean() { printf '%s' "$1" | tr '\r\n' '  ' | tr -cd 'A-Za-z0-9 ._/@=,+():[]-' | cut -c1-900; }
+
+          record() { # <guard-number> <PASS|FAIL> <detail>
+            ROWS+=("| ${GUARD_NAMES[$1]} | $2 | $(clean "$3") |")
+            echo "guard ${GUARD_NAMES[$1]}: $2: $(clean "$3")"
+          }
+
+          finish() { # <MERGE|HOLD> <reason> <last-evaluated-guard>
+            local i
+            for ((i = $3 + 1; i <= 8; i++)); do
+              ROWS+=("| ${GUARD_NAMES[$i]} | not evaluated | earlier guard failed |")
+            done
+            {
+              echo "### Automerge decision: $1"
+              echo
+              echo "- PR: #$(clean "$PR")"
+              echo "- Head sha: $(clean "${HEAD_SHA:0:12}")"
+              echo "- Mode: $MODE (variable DRY_RUN must be exactly 'false' for a real merge)"
+              echo "- Reason: $(clean "$2")"
+              if [ "$1" = "MERGE" ] && [ "$MODE" = "DRY-RUN" ]; then
+                echo "- **Would merge** (dry run: no App token minted, no merge attempted)"
+              fi
+              echo
+              echo "| Guard | Result | Detail |"
+              echo "|---|---|---|"
+              printf '%s\n' "${ROWS[@]}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "DECISION: $1 ($(clean "$2")) mode=$MODE pr=$(clean "$PR")"
+            {
+              echo "decision=$1"
+              echo "mode=$MODE"
+              echo "pr=$PR"
+              echo "head_sha=$HEAD_SHA"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          hold() { record "$1" FAIL "$2"; finish HOLD "guard ${GUARD_NAMES[$1]}: $2" "$1"; }
+
+          semver_type() { # <from> <to>; prints patch|minor|major or returns 1
+            local f="${1#v}" t="${2#v}" f1 f2 f3 t1 t2 t3
+            [[ $f =~ ^[0-9]+(\.[0-9]+)*$ && $t =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
+            [ "$(printf '%s\n%s\n' "$f" "$t" | sort -V | tail -n 1)" = "$t" ] || return 1
+            IFS=. read -r f1 f2 f3 _ <<<"$f"
+            IFS=. read -r t1 t2 t3 _ <<<"$t"
+            if [ "$f1" != "$t1" ]; then echo major
+            elif [ "${f2:-0}" != "${t2:-0}" ]; then echo minor
+            elif [ "${f3:-0}" != "${t3:-0}" ]; then echo patch
+            else return 1
+            fi
+          }
+
+          # ---- Guard 1: kill switch (fail closed) ----
+          if [ "$AUTOMERGE_ENABLED" != "true" ]; then
+            hold 1 "AUTOMERGE_ENABLED is not 'true' (unset = hold)"
+          fi
+          record 1 PASS "AUTOMERGE_ENABLED=true"
+
+          # ---- PR context: one PR, open, not stale, same repo ----
+          pr_count=$(printf '%s' "$WR_PRS" | jq 'length')
+          if [ "$pr_count" != "1" ]; then
+            PR="none"
+            ROWS+=("| PR context | FAIL | expected exactly 1 PR on the event, got $pr_count |")
+            finish HOLD "event has $pr_count pull requests (need exactly 1)" 1
+          fi
+          PR=$(printf '%s' "$WR_PRS" | jq -r '.[0]')
+          [[ $PR =~ ^[0-9]+$ ]] || { PR="invalid"; finish HOLD "PR number is not numeric" 1; }
+          [[ $WR_HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { finish HOLD "event head_sha is not a 40-char sha" 1; }
+          HEAD_SHA="$WR_HEAD_SHA"
+
+          pr_json=$(gh api "repos/$REPO/pulls/$PR")
+          cur_state=$(jq -r '.state' <<<"$pr_json")
+          cur_head=$(jq -r '.head.sha' <<<"$pr_json")
+          head_repo=$(jq -r '.head.repo.full_name // ""' <<<"$pr_json")
+          base_ref=$(jq -r '.base.ref' <<<"$pr_json")
+          is_draft=$(jq -r '.draft' <<<"$pr_json")
+          default_branch=$(gh api "repos/$REPO" --jq '.default_branch')
+          ctx_problem=""
+          [ "$cur_state" = "open" ] || ctx_problem="PR is not open ($cur_state)"
+          [ "$cur_head" = "$HEAD_SHA" ] || ctx_problem="stale run: PR head $cur_head differs from event head_sha"
+          [ "$head_repo" = "$REPO" ] || ctx_problem="PR head is not in this repository"
+          [ "$base_ref" = "$default_branch" ] || ctx_problem="PR base is not the default branch"
+          [ "$is_draft" = "false" ] || ctx_problem="PR is a draft"
+          if [ -n "$ctx_problem" ]; then
+            ROWS+=("| PR context | FAIL | $(clean "$ctx_problem") |")
+            finish HOLD "$ctx_problem" 1
+          fi
+          ROWS+=("| PR context | PASS | open, head matches event, same repo, base=$(clean "$base_ref") |")
+
+          # ---- Guard 2: PR author (not github.actor) ----
+          author=$(jq -r '.user.login' <<<"$pr_json")
+          [ "$author" = "dependabot[bot]" ] || hold 2 "PR author is $author"
+          record 2 PASS "user.login=dependabot[bot]"
+
+          # ---- Guard 3: every commit authored by dependabot[bot] and verified ----
+          commits_json=$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" \
+            --jq '.[] | {sha: .sha, author: (.author.login // ""), verified: (.commit.verification.verified // false), message: .commit.message}' | jq -s '.')
+          n_commits=$(jq 'length' <<<"$commits_json")
+          expected_commits=$(jq -r '.commits' <<<"$pr_json")
+          [ "$n_commits" = "$expected_commits" ] && [ "$n_commits" -gt 0 ] \
+            || hold 3 "listed $n_commits commits but PR reports $expected_commits"
+          bad=$(jq '[.[] | select(.author != "dependabot[bot]" or .verified != true)] | length' <<<"$commits_json")
+          [ "$bad" = "0" ] || hold 3 "$bad of $n_commits commits are not authored by dependabot[bot] or not verified"
+          last_sha=$(jq -r '.[-1].sha' <<<"$commits_json")
+          [ "$last_sha" = "$HEAD_SHA" ] || hold 3 "last commit $last_sha is not the head sha"
+          record 3 PASS "$n_commits commit(s), all authored by dependabot[bot] and verified"
+
+          # ---- Guard 4: update metadata from the Dependabot commit message ----
+          # fetch-metadata cannot run here (needs the pull_request payload), so parse
+          # the `updated-dependencies` block the same way it does.
+          [ "$n_commits" = "1" ] || hold 4 "expected a single Dependabot commit, found $n_commits"
+          msg_file=$(mktemp)
+          jq -r '.[0].message' <<<"$commits_json" > "$msg_file"
+          head_ref=$(jq -r '.head.ref' <<<"$pr_json")
+          case "$head_ref" in
+            dependabot?*) ;;
+            *) hold 4 "head branch does not start with dependabot" ;;
+          esac
+          delim="${head_ref:10:1}"
+          eco=$(printf '%s' "$head_ref" | cut -d"$delim" -f2)
+          deps_tsv=$(awk '
+            /^---$/ { armed = 1; next }
+            armed == 1 && /^updated-dependencies:[[:space:]]*$/ { inblk = 1; armed = 0; next }
+            { armed = 0 }
+            inblk && /^\.\.\.$/ { exit }
+            inblk {
+              line = $0
+              gsub(/\t/, " ", line)
+              if (line ~ /^- dependency-name:/) {
+                if (have) print name "\037" ver "\037" typ "\037" upd "\037" grp
+                have = 1; name = ""; ver = ""; typ = ""; upd = ""; grp = ""
+                sub(/^- dependency-name:[ ]*/, "", line); name = line
+              } else if (line ~ /^  dependency-version:/) { sub(/^  dependency-version:[ ]*/, "", line); ver = line }
+              else if (line ~ /^  dependency-type:/)    { sub(/^  dependency-type:[ ]*/, "", line); typ = line }
+              else if (line ~ /^  update-type:/)        { sub(/^  update-type:[ ]*/, "", line); upd = line }
+              else if (line ~ /^  dependency-group:/)   { sub(/^  dependency-group:[ ]*/, "", line); grp = line }
+            }
+            END { if (have) print name "\037" ver "\037" typ "\037" upd "\037" grp }
+          ' "$msg_file" | sed -E "s/[\"']//g")
+          [ -n "$deps_tsv" ] || hold 4 "no updated-dependencies block in the Dependabot commit message (empty metadata)"
+          n_deps=$(printf '%s\n' "$deps_tsv" | wc -l)
+          record 4 PASS "ecosystem=$eco, $n_deps updated dependenc(ies) parsed from commit message"
+
+          # ---- Guard 6 inputs: changed files (needed to resolve pip versions too) ----
+          files_json=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+            --jq '.[] | {filename: .filename, previous: (.previous_filename // ""), patch: (.patch // "")}' | jq -s '.')
+          n_files=$(jq 'length' <<<"$files_json")
+          expected_files=$(jq -r '.changed_files' <<<"$pr_json")
+
+          # ---- Guard 5: tier table (every update must qualify) ----
+          # Patch table for pip: requirement lines like "name>=1.2.3" before and after.
+          req_table=$(jq -r '.[] | select(.filename | test("^docs/requirements[^/]*\\.txt$")) | .patch' <<<"$files_json" \
+            | awk '
+              /^[-+][A-Za-z0-9]/ {
+                sign = substr($0, 1, 1); l = substr($0, 2)
+                if (match(l, /^[A-Za-z0-9._-]+/)) {
+                  n = tolower(substr(l, 1, RLENGTH)); gsub(/[_.]/, "-", n)
+                  rest = substr(l, RLENGTH + 1)
+                  if (match(rest, /^[ ]*(==|>=|<=|~=|>|<|!=)[ ]*[0-9][0-9A-Za-z.]*/)) {
+                    v = substr(rest, RSTART, RLENGTH); sub(/^[ ]*(==|>=|<=|~=|>|<|!=)[ ]*/, "", v)
+                    print sign "\t" n "\t" v
+                  }
+                }
+              }')
+          tier_fail=""
+          tier_detail=""
+          while IFS=$'\037' read -r d_name _ _ d_upd _; do
+            [ -n "$d_name" ] || continue
+            t=""
+            case "$d_upd" in
+              version-update:semver-patch) t="patch" ;;
+              version-update:semver-minor) t="minor" ;;
+              version-update:semver-major) t="major" ;;
+              "") # No update-type: derive from the versions in the commit message.
+                from=""; to=""
+                line=$(grep -F -m1 -- "Updates \`$d_name\` from " "$msg_file" || true)
+                if [[ -n $line && $line == "Updates \`$d_name\` from "* ]]; then
+                  from=$(sed -E 's/^.* from ([^ ]+) to ([^ ]+)$/\1/' <<<"$line")
+                  to=$(sed -E 's/^.* from ([^ ]+) to ([^ ]+)$/\2/' <<<"$line")
+                fi
+                if [ -z "$from" ]; then
+                  line=$(grep -F -m1 -- "Bumps $d_name from " "$msg_file" || true)
+                  if [[ -n $line && $line == "Bumps $d_name from "* ]]; then
+                    from=$(sed -E 's/^.* from ([^ ]+) to ([^ ]+)\.$/\1/' <<<"$line")
+                    to=$(sed -E 's/^.* from ([^ ]+) to ([^ ]+)\.$/\2/' <<<"$line")
+                  fi
+                fi
+                if [ -z "$from" ] && [ "$eco" = "pip" ]; then
+                  norm=$(printf '%s' "$d_name" | tr '[:upper:]' '[:lower:]' | tr '_.' '--')
+                  from=$(awk -F'\t' -v n="$norm" '$1 == "-" && $2 == n { print $3; exit }' <<<"$req_table")
+                  to=$(awk -F'\t' -v n="$norm" '$1 == "+" && $2 == n { print $3; exit }' <<<"$req_table")
+                fi
+                if [ -n "$from" ] && [ -n "$to" ]; then t=$(semver_type "$from" "$to" || true); fi ;;
+            esac
+            ok=false
+            case "$eco" in
+              pip | docker) [[ $t == patch || $t == minor ]] && ok=true ;;
+              github_actions) [[ $t == patch ]] && ok=true ;;
+              terraform) [[ $t == patch && $d_name =~ ^[^/]+/[^/]+$ ]] && ok=true ;;
+            esac
+            tier_detail="$tier_detail $d_name=${t:-unknown}:$([ $ok = true ] && echo ok || echo no);"
+            [ $ok = true ] || tier_fail="$tier_fail $d_name(${t:-unknown})"
+          done <<<"$deps_tsv"
+          case "$eco" in
+            pip | docker | github_actions | terraform) ;;
+            *) hold 5 "ecosystem '$eco' is not in the tier table" ;;
+          esac
+          if [ -n "$tier_fail" ]; then
+            record 5 FAIL "eco=$eco, per-dependency result:$tier_detail"
+            finish HOLD "guard 5 tier table: does not qualify:$tier_fail" 5
+          fi
+          record 5 PASS "eco=$eco, all updates qualify:$tier_detail"
+
+          # ---- Guard 6: changed files inside the per-ecosystem allowlist ----
+          case "$eco" in
+            github_actions) allow='^\.github/workflows/' ;;
+            pip) allow='^docs/requirements[^/]*\.txt$' ;;
+            docker) allow='^docs/Dockerfile$' ;;
+            terraform) allow='(^|/)versions\.tf$|(^|/)\.terraform\.lock\.hcl$' ;;
+          esac
+          [ "$n_files" = "$expected_files" ] && [ "$n_files" -gt 0 ] \
+            || hold 6 "listed $n_files files but PR reports $expected_files"
+          offenders=$(jq -r '.[] | .filename, (select(.previous != "") | .previous)' <<<"$files_json" | grep -Ev -- "$allow" || true)
+          [ -z "$offenders" ] || hold 6 "files outside the $eco allowlist: $(printf '%s' "$offenders" | head -n 3 | tr '\n' ' ')"
+          record 6 PASS "$n_files file(s), all inside the $eco allowlist"
+
+          # ---- Guard 7: required checks green on the head sha ----
+          checks=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.app.slug // "")] | @tsv')
+          not_ready=""; failed=""; passed=""
+          for need in ci-gate dependency-review; do
+            row=$(awk -F'\t' -v n="$need" '$1 == n && $4 == "github-actions" { print; exit }' <<<"$checks")
+            if [ -z "$row" ]; then not_ready="$not_ready $need(missing)"; continue; fi
+            c_status=$(cut -f2 <<<"$row"); c_concl=$(cut -f3 <<<"$row")
+            if [ "$c_status" != "completed" ]; then not_ready="$not_ready $need($c_status)"
+            elif [ "$c_concl" != "success" ]; then failed="$failed $need($c_concl)"
+            else passed="$passed $need"; fi
+          done
+          [ -z "$failed" ] || hold 7 "failed:$failed"
+          [ -z "$not_ready" ] || hold 7 "not ready:$not_ready (a later workflow_run completion re-evaluates)"
+          record 7 PASS "success on head sha:$passed"
+
+          # ---- Guard 8: maintainer changes (best effort: Dependabot PR body) ----
+          if jq -r '.body // ""' <<<"$pr_json" | grep -q "Maintainer changes"; then
+            hold 8 "PR body mentions Maintainer changes"
+          fi
+          record 8 PASS "no Maintainer changes notice in PR body"
+
+          finish MERGE "all guards passed" 8
+
+      - name: Mint App token (real-merge path only)
+        id: app
+        if: steps.eval.outputs.decision == 'MERGE' && steps.eval.outputs.mode == 'REAL' && vars.DRY_RUN == 'false' && vars.AUTOMERGE_ENABLED == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Merge (real-merge path only)
+        if: steps.eval.outputs.decision == 'MERGE' && steps.eval.outputs.mode == 'REAL' && vars.DRY_RUN == 'false' && vars.AUTOMERGE_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.eval.outputs.pr }}
+          HEAD_SHA: ${{ steps.eval.outputs.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD_SHA" --jq '"merged=\(.merged) sha=\(.sha)"'
+          echo "Merged PR #$PR at head $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"

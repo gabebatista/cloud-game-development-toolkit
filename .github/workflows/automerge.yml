@@ -221,18 +221,31 @@ jobs:
           [ "$author" = "dependabot[bot]" ] || hold 2 "PR author is $author"
           record 2 PASS "user.login=dependabot[bot]"
 
-          # ---- Guard 3: every commit authored by dependabot[bot] and verified ----
+          # ---- Guard 3: every commit is a GitHub-signed Dependabot commit, and Dependabot pushed the head ----
+          # Author, committer and signature must ALL match. A user with write access can
+          # set the author name/email freely (GitHub then shows author.login=dependabot[bot]),
+          # but cannot make GitHub itself the committer AND sign the commit unless the commit
+          # is created by GitHub (web UI, merge button), and those flows put the human in
+          # the author field. Phase 6c spoof experiments: all seven spoof variants fail here.
+          head_ref=$(jq -r '.head.ref' <<<"$pr_json")
           commits_json=$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" \
-            --jq '.[] | {sha: .sha, author: (.author.login // ""), verified: (.commit.verification.verified // false), message: .commit.message}' | jq -s '.')
+            --jq '.[] | {sha: .sha, author: (.author.login // ""), committer: (.committer.login // ""), author_email: (.commit.author.email // ""), committer_email: (.commit.committer.email // ""), verified: (.commit.verification.verified // false), reason: (.commit.verification.reason // ""), message: .commit.message}' | jq -s '.')
           n_commits=$(jq 'length' <<<"$commits_json")
           expected_commits=$(jq -r '.commits' <<<"$pr_json")
           [ "$n_commits" = "$expected_commits" ] && [ "$n_commits" -gt 0 ] \
             || hold 3 "listed $n_commits commits but PR reports $expected_commits"
-          bad=$(jq '[.[] | select(.author != "dependabot[bot]" or .verified != true)] | length' <<<"$commits_json")
-          [ "$bad" = "0" ] || hold 3 "$bad of $n_commits commits are not authored by dependabot[bot] or not verified"
+          bad=$(jq '[.[] | select(.author != "dependabot[bot]" or .committer != "web-flow" or .author_email != "49699333+dependabot[bot]@users.noreply.github.com" or .committer_email != "noreply@github.com" or .verified != true or .reason != "valid")] | length' <<<"$commits_json")
+          [ "$bad" = "0" ] || hold 3 "$bad of $n_commits commits are not (author dependabot[bot], committer web-flow, verified, reason valid)"
           last_sha=$(jq -r '.[-1].sha' <<<"$commits_json")
           [ "$last_sha" = "$HEAD_SHA" ] || hold 3 "last commit $last_sha is not the head sha"
-          record 3 PASS "$n_commits commit(s), all authored by dependabot[bot] and verified"
+          # Last pusher: GitHub records who pushed (the actor is not user-settable). The
+          # newest activity on the branch must be a push by dependabot[bot] that moved the
+          # branch to the head sha. A human push (even of a spoofed commit) shows the human.
+          push_json=$(gh api -X GET "repos/$REPO/activity" -f ref="refs/heads/$head_ref" -f per_page=5)
+          pusher=$(jq -r '.[0].actor.login // "none"' <<<"$push_json")
+          push_ok=$(jq -r --arg sha "$HEAD_SHA" '(.[0] // {}) | ((.actor.login == "dependabot[bot]") and (.after == $sha) and (.activity_type | IN("push", "force_push", "branch_creation")))' <<<"$push_json")
+          [ "$push_ok" = "true" ] || hold 3 "latest push to the branch was not by dependabot[bot] at the head sha (latest actor: $pusher)"
+          record 3 PASS "$n_commits commit(s): author dependabot[bot], committer web-flow, verified valid, last push by dependabot[bot] at head"
 
           # ---- Guard 4: update metadata from the Dependabot commit message ----
           # fetch-metadata cannot run here (needs the pull_request payload), so parse
@@ -240,7 +253,6 @@ jobs:
           [ "$n_commits" = "1" ] || hold 4 "expected a single Dependabot commit, found $n_commits"
           msg_file=$(mktemp)
           jq -r '.[0].message' <<<"$commits_json" > "$msg_file"
-          head_ref=$(jq -r '.head.ref' <<<"$pr_json")
           case "$head_ref" in
             dependabot?*) ;;
             *) hold 4 "head branch does not start with dependabot" ;;
@@ -340,7 +352,7 @@ jobs:
           fi
           record 5 PASS "eco=$eco, all updates qualify:$tier_detail"
 
-          # ---- Guard 6: workflow-file denylist (ahead of the allowlist) ----
+          # ---- Guard 6: workflow-file denylist (kept as a clear-message layer in front of guard 7's allowlist) ----
           # A bump of an action used by these workflows (for example the one that
           # handles the App key) changes code that runs with merge power. Human review.
           [ "$n_files" = "$expected_files" ] && [ "$n_files" -gt 0 ] \
@@ -352,7 +364,11 @@ jobs:
 
           # ---- Guard 7: changed files inside the per-ecosystem allowlist ----
           case "$eco" in
-            github_actions) allow='^\.github/workflows/' ;;
+            # Explicit allowlist (default deny, so new workflow files are held). A workflow
+            # may be listed only if it uses no secret besides GITHUB_TOKEN, requests no
+            # write permission, and publishes or deploys nothing. Review this list whenever
+            # a workflow is added or its permissions change.
+            github_actions) allow='^\.github/workflows/dependency-review\.yml$' ;;
             pip) allow='^docs/requirements[^/]*\.txt$' ;;
             docker) allow='^docs/Dockerfile$' ;;
             terraform) allow='(^|/)versions\.tf$|(^|/)\.terraform\.lock\.hcl$' ;;

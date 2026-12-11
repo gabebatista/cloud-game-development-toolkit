@@ -10,6 +10,9 @@ name: Automerge
 #   reach `automerge`, which enters the `automerge` environment.
 # - PRs that change automerge.yml, ci.yml or spike-workflow-run.yml are held.
 # - Decision (MERGE or HOLD, plus every guard's result) goes to the job summary.
+# - Bound to one repository: EXPECTED_REPOSITORY below. Anywhere else it holds.
+# - Runs only for the first attempt of a workflow run (a human re-run of an old
+#   run would execute the old copy of this file and is skipped).
 # - Untrusted values (branch names, commit messages, PR body) reach the shell
 #   only through files or `env:`, never through inline `${{ }}` in `run:`.
 # - fetch-metadata is NOT used: it reads the `pull_request` event payload, which
@@ -23,6 +26,10 @@ on:
 
 permissions: {}
 
+env:
+  # PORT: the ONE value to change when this file moves to another repository.
+  EXPECTED_REPOSITORY: gabebatista/cloud-game-development-toolkit
+
 concurrency:
   group: automerge-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
   cancel-in-progress: true
@@ -33,7 +40,7 @@ jobs:
   # from the PR author only; environment variables are not readable here.
   gate:
     name: gate (author check)
-    if: github.event.workflow_run.event == 'pull_request'
+    if: github.event.workflow_run.event == 'pull_request' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -56,7 +63,9 @@ jobs:
           reason=""
           pr_count=$(printf '%s' "$WR_PRS" | jq 'length')
           pr="none"
-          if [ "$pr_count" != "1" ]; then
+          if [ "$REPO" != "$EXPECTED_REPOSITORY" ]; then
+            reason="this workflow is bound to another repository"
+          elif [ "$pr_count" != "1" ]; then
             reason="event has $pr_count pull requests (need exactly 1)"
           else
             pr=$(printf '%s' "$WR_PRS" | jq -r '.[0]')
@@ -86,7 +95,7 @@ jobs:
   automerge:
     name: automerge
     needs: gate
-    if: github.event.workflow_run.event == 'pull_request' && needs.gate.outputs.dependabot == 'true'
+    if: github.event.workflow_run.event == 'pull_request' && github.run_attempt == 1 && needs.gate.outputs.dependabot == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: automerge
@@ -120,14 +129,23 @@ jobs:
             "8 required checks on head sha"
             "9 maintainer changes"
           )
+          # Terraform providers that may be auto-merged at patch level (exact registry
+          # namespace/type, case-sensitive). Anything else is held for a human.
+          TF_PROVIDERS=(hashicorp/aws hashicorp/awscc hashicorp/random hashicorp/local NetApp/netapp-ontap)
+          GH_ACTIONS_APP_ID=15368 # the GitHub Actions app that creates check runs for workflow jobs
           ROWS=()
           PR="unknown"
           HEAD_SHA=""
           if [ "$DRY_RUN_VAR" = "false" ]; then MODE="REAL"; else MODE="DRY-RUN"; fi
 
           # Keep only plain characters so untrusted text cannot inject markdown,
-          # HTML or workflow commands into the summary or log.
-          clean() { printf '%s' "$1" | tr '\r\n' '  ' | tr -cd 'A-Za-z0-9 ._/@=,+():[]-' | cut -c1-900; }
+          # HTML or workflow commands into the summary or log. Not allowed: < > & ` ! | * @ # quotes,
+          # backslash, braces. `](` (link or image), `://` and `www.` (auto-links) and `::`
+          # (workflow commands) are broken up after the character filter.
+          clean() {
+            printf '%s' "$1" | tr '\r\n' '  ' | tr -cd 'A-Za-z0-9 ._/=,+():[]-' \
+              | sed -E 's/\]\(/] (/g; s#://#: #g; s/[Ww][Ww][Ww]\./www /g; s/::+/:/g' | cut -c1-900
+          }
 
           record() { # <guard-number> <PASS|FAIL> <detail>
             ROWS+=("| ${GUARD_NAMES[$1]} | $2 | $(clean "$3") |")
@@ -178,6 +196,13 @@ jobs:
             else return 1
             fi
           }
+
+          # ---- Repository binding: act only in the repository this file was ported to ----
+          if [ "$REPO" != "$EXPECTED_REPOSITORY" ]; then
+            ROWS+=("| Repository | FAIL | running in $(clean "$REPO"), bound to $(clean "$EXPECTED_REPOSITORY") |")
+            finish HOLD "workflow is bound to $(clean "$EXPECTED_REPOSITORY"), not this repository" 0
+          fi
+          ROWS+=("| Repository | PASS | running in the bound repository |")
 
           # ---- Guard 1: kill switch (fail closed) ----
           if [ "$AUTOMERGE_ENABLED" != "true" ]; then
@@ -259,28 +284,64 @@ jobs:
           esac
           delim="${head_ref:10:1}"
           eco=$(printf '%s' "$head_ref" | cut -d"$delim" -f2)
+          # Strict parser: exactly one `---` / `updated-dependencies:` block, only the
+          # five Dependabot keys with value shapes checked, closed by a `...` line, and
+          # nothing after it except blank lines and Dependabot's own Signed-off-by line.
+          # Any deviation prints "!ERR:<fixed text>" and the PR is held. Output rows:
+          # name US version US type US update-type US group (US = \037).
           deps_tsv=$(awk '
-            /^---$/ { armed = 1; next }
-            armed == 1 && /^updated-dependencies:[[:space:]]*$/ { inblk = 1; armed = 0; next }
-            { armed = 0 }
-            inblk && /^\.\.\.$/ { exit }
-            inblk {
-              line = $0
-              gsub(/\t/, " ", line)
-              if (line ~ /^- dependency-name:/) {
-                if (have) print name "\037" ver "\037" typ "\037" upd "\037" grp
-                have = 1; name = ""; ver = ""; typ = ""; upd = ""; grp = ""
-                sub(/^- dependency-name:[ ]*/, "", line); name = line
-              } else if (line ~ /^  dependency-version:/) { sub(/^  dependency-version:[ ]*/, "", line); ver = line }
-              else if (line ~ /^  dependency-type:/)    { sub(/^  dependency-type:[ ]*/, "", line); typ = line }
-              else if (line ~ /^  update-type:/)        { sub(/^  update-type:[ ]*/, "", line); upd = line }
-              else if (line ~ /^  dependency-group:/)   { sub(/^  dependency-group:[ ]*/, "", line); grp = line }
+            function bad(m) { print "!ERR:" m; failed = 1; exit }
+            function unq(v,   q, f, l) {
+              q = sprintf("%c", 39); f = substr(v, 1, 1); l = substr(v, length(v), 1)
+              if (length(v) >= 2 && (f == "\"" || f == q) && l == f) v = substr(v, 2, length(v) - 2)
+              return v
             }
-            END { if (have) print name "\037" ver "\037" typ "\037" upd "\037" grp }
-          ' "$msg_file" | sed -E "s/[\"']//g")
-          [ -n "$deps_tsv" ] || hold 4 "no updated-dependencies block in the Dependabot commit message (empty metadata)"
+            function val(line, prefix) { return unq(substr(line, length(prefix) + 1)) }
+            function flush() {
+              if (!have) return
+              if (name !~ /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/) bad("dependency-name has unexpected characters")
+              if (vset && ver !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) bad("dependency-version has unexpected characters")
+              if (tset && typ !~ /^(direct:production|direct:development|indirect)$/) bad("dependency-type is not a known value")
+              if (uset && upd !~ /^version-update:semver-(major|minor|patch)$/) bad("update-type is not a known value")
+              if (gset && grp !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/) bad("dependency-group has unexpected characters")
+              out = out name "\037" ver "\037" typ "\037" upd "\037" grp "\n"; n++
+            }
+            { line = $0 }
+            state == 0 {
+              if (prev == "---" && line == "updated-dependencies:") state = 2
+              prev = line; next
+            }
+            state == 2 {
+              if (line == "...") { flush(); if (failed) exit; have = 0; state = 3; next }
+              if (line ~ /^- dependency-name: /) {
+                flush(); if (failed) exit
+                have = 1; name = val(line, "- dependency-name: "); ver = typ = upd = grp = ""; vset = tset = uset = gset = 0; next
+              }
+              if (!have) bad("block line before the first dependency-name")
+              if (line ~ /^  dependency-version: /) { if (vset) bad("duplicate key"); vset = 1; ver = val(line, "  dependency-version: "); next }
+              if (line ~ /^  dependency-type: /)    { if (tset) bad("duplicate key"); tset = 1; typ = val(line, "  dependency-type: "); next }
+              if (line ~ /^  update-type: /)        { if (uset) bad("duplicate key"); uset = 1; upd = val(line, "  update-type: "); next }
+              if (line ~ /^  dependency-group: /)   { if (gset) bad("duplicate key"); gset = 1; grp = val(line, "  dependency-group: "); next }
+              bad("unexpected line inside the updated-dependencies block")
+            }
+            state == 3 {
+              if (line == "") next
+              if (line == "Signed-off-by: dependabot[bot] <support@github.com>" && !signed) { signed = 1; next }
+              bad("unexpected text after the block end marker")
+            }
+            END {
+              if (failed) exit
+              if (state == 0) { print "!ERR:no updated-dependencies block in the Dependabot commit message (empty metadata)"; exit }
+              if (state != 3) { print "!ERR:block has no ... end marker"; exit }
+              if (n == 0) { print "!ERR:block lists no dependency"; exit }
+              printf "%s", out
+            }
+          ' "$msg_file")
+          case "$deps_tsv" in
+            '!ERR:'*) hold 4 "${deps_tsv#!ERR:}" ;;
+            '') hold 4 "no updated-dependencies block in the Dependabot commit message (empty metadata)" ;;
+          esac
           n_deps=$(printf '%s\n' "$deps_tsv" | wc -l)
-          record 4 PASS "ecosystem=$eco, $n_deps updated dependenc(ies) parsed from commit message"
 
           # ---- Guard 5-7 inputs: changed files (needed to resolve pip versions too) ----
           files_json=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
@@ -303,6 +364,55 @@ jobs:
                   }
                 }
               }')
+          # ---- Guard 4 (continued): the metadata must match the diff ----
+          # The commit message is only trusted where the changed files agree with it.
+          # These patterns only say "this kind of file was touched"; the exact allowlist is guard 7.
+          changed_names=$(jq -r '.[] | .filename, (select(.previous != "") | .previous)' <<<"$files_json")
+          mismatch=""
+          case "$eco" in
+            pip) grep -Eq -- '(^|/)requirements[^/]*\.txt$' <<<"$changed_names" || mismatch="a pip update must change a requirements file" ;;
+            github_actions) grep -Eq -- '^\.github/workflows/' <<<"$changed_names" || mismatch="a github-actions update must change a workflow file" ;;
+            docker) grep -Eq -- '^docs/Dockerfile$' <<<"$changed_names" || mismatch="a docker update must change docs/Dockerfile" ;;
+            terraform) grep -Eq -- '(^|/)versions\.tf$' <<<"$changed_names" || mismatch="a terraform update must change a versions.tf file" ;;
+          esac
+          if [ -z "$mismatch" ] && [ "$eco" = "pip" ]; then
+            # When GitHub supplies the diff text: every changed line must be a recognised
+            # requirement line, and the packages changed must be exactly the packages listed.
+            req_patch=$(jq -r '.[] | select(.filename | test("^docs/requirements[^/]*\\.txt$")) | .patch' <<<"$files_json")
+            unparsed=$(printf '%s\n' "$req_patch" | grep -E '^[-+]' | grep -Ev '^[-+][[:space:]]*(#.*)?$' \
+              | grep -Ev '^[-+][A-Za-z0-9._-]+[ ]*(==|>=|<=|~=|>|<|!=)[ ]*[0-9][0-9A-Za-z.]*' || true)
+            if [ -n "$unparsed" ]; then
+              mismatch="requirements diff has changed lines that are not plain requirement pins"
+            elif [ -n "$req_table" ]; then
+              dep_norm=$(printf '%s\n' "$deps_tsv" | cut -d$'\037' -f1 | tr '[:upper:]' '[:lower:]' | tr '_.' '--' | sort -u)
+              plus_norm=$(awk -F'\t' '$1 == "+" { print $2 }' <<<"$req_table" | sort -u)
+              minus_norm=$(awk -F'\t' '$1 == "-" { print $2 }' <<<"$req_table" | sort -u)
+              { [ "$dep_norm" = "$plus_norm" ] && [ "$dep_norm" = "$minus_norm" ]; } \
+                || mismatch="packages changed in the requirements diff differ from the packages in the commit message"
+            fi
+          fi
+          if [ -z "$mismatch" ] && [ "$eco" = "github_actions" ]; then
+            # Same idea for workflows: every changed line must be a `uses:` line of an action named in the update.
+            wf_patch=$(jq -r '.[] | select(.filename | test("^\\.github/workflows/")) | .patch' <<<"$files_json")
+            other=$(printf '%s\n' "$wf_patch" | grep -E '^[-+]' \
+              | grep -Ev '^[-+][[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[A-Za-z0-9._/-]+@[^[:space:]]+([[:space:]]+#.*)?$' || true)
+            if [ -n "$other" ]; then
+              mismatch="workflow diff has changed lines other than action version pins"
+            else
+              used=$(printf '%s\n' "$wf_patch" | grep -E '^[-+]' | sed -E 's/^[-+][[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*([^@[:space:]]+)@.*/\2/' | sort -u || true)
+              while IFS= read -r u; do
+                [ -n "$u" ] || continue
+                found=false
+                while IFS=$'\037' read -r dn _; do
+                  if [ "$u" = "$dn" ] || [[ $u == "$dn"/* ]]; then found=true; fi
+                done <<<"$deps_tsv"
+                [ "$found" = true ] || mismatch="workflow diff changes an action that is not in the commit message"
+              done <<<"$used"
+            fi
+          fi
+          if [ -n "$mismatch" ]; then hold 4 "metadata does not match the diff: $mismatch"; fi
+          record 4 PASS "ecosystem=$eco, $n_deps dependenc(ies) parsed strictly from the commit message and consistent with the diff"
+
           tier_fail=""
           tier_detail=""
           while IFS=$'\037' read -r d_name _ _ d_upd _; do
@@ -337,7 +447,11 @@ jobs:
             case "$eco" in
               pip | docker) [[ $t == patch || $t == minor ]] && ok=true ;;
               github_actions) [[ $t == patch ]] && ok=true ;;
-              terraform) [[ $t == patch && $d_name =~ ^[^/]+/[^/]+$ ]] && ok=true ;;
+              terraform)
+                # exact registry shape namespace/type, and one of the providers this repo declares
+                if [[ $t == patch && $d_name =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+                  for p in "${TF_PROVIDERS[@]}"; do [ "$d_name" = "$p" ] && ok=true; done
+                fi ;;
             esac
             tier_detail="$tier_detail $d_name=${t:-unknown}:$([ $ok = true ] && echo ok || echo no);"
             [ $ok = true ] || tier_fail="$tier_fail $d_name(${t:-unknown})"
@@ -378,20 +492,37 @@ jobs:
           record 7 PASS "$n_files file(s), all inside the $eco allowlist"
 
           # ---- Guard 8: required checks green on the head sha ----
-          checks=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
-            --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.app.slug // "")] | @tsv')
+          # A check counts only if ALL check runs with that name are from the GitHub Actions
+          # app (id 15368), are completed and successful, and belong to the expected workflow
+          # file's run on this head sha. A same-named check from another app holds the PR.
+          checks_json=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | {name: .name, status: .status, conclusion: (.conclusion // ""), app_id: (.app.id // 0), details_url: (.details_url // "")}' | jq -s '.')
+          runs_json=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" \
+            --jq '.workflow_runs[] | {id: .id, path: (.path // ""), status: .status, conclusion: (.conclusion // ""), head_sha: .head_sha, head_repo: (.head_repository.full_name // "")}' | jq -s '.')
           not_ready=""; failed=""; passed=""
           for need in ci-gate dependency-review; do
-            row=$(awk -F'\t' -v n="$need" '$1 == n && $4 == "github-actions" { print; exit }' <<<"$checks")
-            if [ -z "$row" ]; then not_ready="$not_ready $need(missing)"; continue; fi
-            c_status=$(cut -f2 <<<"$row"); c_concl=$(cut -f3 <<<"$row")
-            if [ "$c_status" != "completed" ]; then not_ready="$not_ready $need($c_status)"
-            elif [ "$c_concl" != "success" ]; then failed="$failed $need($c_concl)"
-            else passed="$passed $need"; fi
+            case "$need" in
+              ci-gate) wf_path=".github/workflows/ci.yml" ;;
+              dependency-review) wf_path=".github/workflows/dependency-review.yml" ;;
+            esac
+            n_rows=$(jq --arg n "$need" '[.[] | select(.name == $n)] | length' <<<"$checks_json")
+            if [ "$n_rows" = "0" ]; then not_ready="$not_ready $need(missing)"; continue; fi
+            foreign=$(jq --arg n "$need" --argjson app "$GH_ACTIONS_APP_ID" '[.[] | select(.name == $n and .app_id != $app)] | length' <<<"$checks_json")
+            if [ "$foreign" != "0" ]; then failed="$failed $need(check-from-other-app)"; continue; fi
+            not_success=$(jq --arg n "$need" '[.[] | select(.name == $n and .status == "completed" and .conclusion != "success")] | length' <<<"$checks_json")
+            if [ "$not_success" != "0" ]; then failed="$failed $need(not-success)"; continue; fi
+            unfinished=$(jq --arg n "$need" '[.[] | select(.name == $n and .status != "completed")] | length' <<<"$checks_json")
+            if [ "$unfinished" != "0" ]; then not_ready="$not_ready $need(not-completed)"; continue; fi
+            unbound=$(jq -n --argjson c "$checks_json" --argjson r "$runs_json" --arg n "$need" --arg wf "$wf_path" --arg sha "$HEAD_SHA" --arg repo "$REPO" '
+              [ $c[] | select(.name == $n)
+                | ((try (.details_url | capture("^https://[^/]+/(?<repo>[^/]+/[^/]+)/actions/runs/(?<id>[0-9]+)([/]|$)")) catch null) // {repo: "", id: "0"}) as $m
+                | select(($m.repo != $repo) or (([ $r[] | select((.id | tostring) == $m.id and .path == $wf and .head_sha == $sha and .head_repo == $repo and .status == "completed" and .conclusion == "success") ] | length) == 0)) ] | length')
+            if [ "$unbound" != "0" ]; then failed="$failed $need(not-from-$(basename "$wf_path"))"; continue; fi
+            passed="$passed $need($n_rows)"
           done
           [ -z "$failed" ] || hold 8 "failed:$failed"
           [ -z "$not_ready" ] || hold 8 "not ready:$not_ready (a later workflow_run completion re-evaluates)"
-          record 8 PASS "success on head sha:$passed"
+          record 8 PASS "success on head sha, app $GH_ACTIONS_APP_ID, from the expected workflow run:$passed"
 
           # ---- Guard 9: maintainer changes (best effort: Dependabot PR body) ----
           if jq -r '.body // ""' <<<"$pr_json" | grep -q "Maintainer changes"; then

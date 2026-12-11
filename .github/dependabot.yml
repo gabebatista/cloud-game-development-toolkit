@@ -1,4 +1,11 @@
 version: 2
+# Groups are split by update type so a patch-only PR can stand alone.
+# Majors match no group, so each major is its own PR.
+# Labels are per ecosystem (Dependabot cannot set them per group); they are
+# informational. The automerge workflow decides from fetch-metadata data.
+# cooldown: wait 7 days after a release before proposing it (version updates
+# only, not security updates). Only pip supports the semver-*-days keys;
+# github-actions, terraform and docker support default-days only.
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -7,33 +14,72 @@ updates:
       include: "scope"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "github_actions"
     groups:
-      actions-minor-patch:
+      actions-patch:
+        applies-to: version-updates
+        update-types:
+          - "patch"
+      actions-minor:
         applies-to: version-updates
         update-types:
           - "minor"
-          - "patch"
 
   - package-ecosystem: "terraform"
     directory: "/"
     commit-message:
       prefix: "chore"
       include: "scope"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "terraform"
     groups:
-      aws-provider:
+      aws-provider-patch:
         applies-to: version-updates
         patterns:
           - "hashicorp/aws"
-      awscc-provider:
+        update-types:
+          - "patch"
+      aws-provider-minor:
+        applies-to: version-updates
+        patterns:
+          - "hashicorp/aws"
+        update-types:
+          - "minor"
+      awscc-provider-patch:
         applies-to: version-updates
         patterns:
           - "hashicorp/awscc"
-      random-provider:
+        update-types:
+          - "patch"
+      awscc-provider-minor:
+        applies-to: version-updates
+        patterns:
+          - "hashicorp/awscc"
+        update-types:
+          - "minor"
+      random-provider-patch:
         applies-to: version-updates
         patterns:
           - "hashicorp/random"
-    schedule:
-      interval: "monthly"
+        update-types:
+          - "patch"
+      random-provider-minor:
+        applies-to: version-updates
+        patterns:
+          - "hashicorp/random"
+        update-types:
+          - "minor"
 
   - package-ecosystem: "docker"
     directory: "/docs"
@@ -42,6 +88,21 @@ updates:
       include: "scope"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "docker"
+    groups:
+      docker-patch:
+        applies-to: version-updates
+        update-types:
+          - "patch"
+      docker-minor:
+        applies-to: version-updates
+        update-types:
+          - "minor"
 
   - package-ecosystem: "pip"
     directory: "/docs"
@@ -50,8 +111,18 @@ updates:
       include: "scope"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "python"
     groups:
-      docs-dependencies:
+      docs-patch:
         applies-to: version-updates
-        patterns:
-          - "*"
+        update-types:
+          - "patch"
+      docs-minor:
+        applies-to: version-updates
+        update-types:
+          - "minor"
